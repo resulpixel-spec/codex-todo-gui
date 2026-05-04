@@ -2,24 +2,27 @@ namespace TodoApp;
 
 public class MainForm : Form
 {
-    private readonly List<TodoTask> _tasks = new();
+    private readonly ITaskService _service;
     private bool _suppressCheckEvent;
+    private int _editingIndex = -1;
 
     private readonly TextBox _inputBox = new();
     private readonly Button _addButton = new();
     private readonly CheckedListBox _taskList = new();
     private readonly Button _doneButton = new();
+    private readonly Button _editButton = new();
     private readonly Button _deleteButton = new();
 
-    public MainForm()
+    public MainForm(ITaskService service)
     {
+        _service = service;
         Text = "Todo App";
         Size = new Size(520, 540);
         MinimumSize = new Size(400, 380);
         StartPosition = FormStartPosition.CenterScreen;
         BuildLayout();
         WireEvents();
-        LoadTasks();
+        RefreshList();
     }
 
     private void BuildLayout()
@@ -88,6 +91,12 @@ public class MainForm : Form
         _doneButton.Padding = new Padding(6, 2, 6, 2);
         _doneButton.Margin = new Padding(0, 0, 8, 0);
 
+        _editButton.Text = "Edit";
+        _editButton.AutoSize = true;
+        _editButton.Font = new Font("Segoe UI", 11);
+        _editButton.Padding = new Padding(6, 2, 6, 2);
+        _editButton.Margin = new Padding(0, 0, 8, 0);
+
         _deleteButton.Text = "Delete";
         _deleteButton.AutoSize = true;
         _deleteButton.Font = new Font("Segoe UI", 11);
@@ -95,6 +104,7 @@ public class MainForm : Form
         _deleteButton.ForeColor = Color.Firebrick;
 
         buttonRow.Controls.Add(_doneButton);
+        buttonRow.Controls.Add(_editButton);
         buttonRow.Controls.Add(_deleteButton);
 
         outer.Controls.Add(inputRow, 0, 0);
@@ -106,12 +116,12 @@ public class MainForm : Form
 
     private void OnDrawTaskItem(object? sender, DrawItemEventArgs e)
     {
-        if (e.Index < 0 || e.Index >= _tasks.Count) return;
+        var tasks = _service.GetAll();
+        if (e.Index < 0 || e.Index >= tasks.Count) return;
 
-        var task = _tasks[e.Index];
+        var task = tasks[e.Index];
         e.DrawBackground();
 
-        // Checkbox area
         var checkBounds = new Rectangle(e.Bounds.X + 2, e.Bounds.Y + 4, 16, 16);
         ControlPaint.DrawCheckBox(
             e.Graphics,
@@ -120,7 +130,6 @@ public class MainForm : Form
                 ? ButtonState.Checked | ButtonState.Flat
                 : ButtonState.Normal | ButtonState.Flat);
 
-        // Text area
         var textColor = task.IsDone ? Color.Gray : e.ForeColor;
         var font = task.IsDone
             ? new Font(e.Font!, e.Font!.Style | FontStyle.Strikeout)
@@ -147,24 +156,25 @@ public class MainForm : Form
 
     private void WireEvents()
     {
-        _addButton.Click += (_, _) => AddTask();
+        _addButton.Click += (_, _) => AddOrSave();
         _inputBox.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
             {
-                AddTask();
+                AddOrSave();
+                e.SuppressKeyPress = true;
+            }
+            else if (e.KeyCode == Keys.Escape && _editingIndex >= 0)
+            {
+                CancelEdit();
                 e.SuppressKeyPress = true;
             }
         };
         _taskList.ItemCheck += OnItemCheck;
+        _taskList.DoubleClick += (_, _) => BeginEdit();
         _doneButton.Click += (_, _) => MarkAsDone();
+        _editButton.Click += (_, _) => BeginEdit();
         _deleteButton.Click += (_, _) => DeleteSelected();
-    }
-
-    private void LoadTasks()
-    {
-        _tasks.AddRange(TaskStore.Load());
-        RefreshList();
     }
 
     private void RefreshList()
@@ -172,11 +182,19 @@ public class MainForm : Form
         _suppressCheckEvent = true;
         var prevIndex = _taskList.SelectedIndex;
         _taskList.Items.Clear();
-        foreach (var task in _tasks)
+        foreach (var task in _service.GetAll())
             _taskList.Items.Add(task.Text, task.IsDone);
         if (prevIndex >= 0 && prevIndex < _taskList.Items.Count)
             _taskList.SelectedIndex = prevIndex;
         _suppressCheckEvent = false;
+    }
+
+    private void AddOrSave()
+    {
+        if (_editingIndex >= 0)
+            SaveEdit();
+        else
+            AddTask();
     }
 
     private void AddTask()
@@ -184,24 +202,55 @@ public class MainForm : Form
         var text = _inputBox.Text.Trim();
         if (string.IsNullOrEmpty(text)) return;
 
-        var nextId = _tasks.Count > 0 ? _tasks.Max(t => t.Id) + 1 : 1;
-        _tasks.Add(new TodoTask { Id = nextId, Text = text, IsDone = false });
+        _service.Add(text);
         _inputBox.Clear();
         _inputBox.Focus();
         RefreshList();
         _taskList.SelectedIndex = _taskList.Items.Count - 1;
-        TaskStore.Save(_tasks);
+    }
+
+    private void BeginEdit()
+    {
+        var index = _taskList.SelectedIndex;
+        if (index < 0) return;
+        _editingIndex = index;
+        _inputBox.Text = _service.GetAll()[index].Text;
+        _inputBox.SelectAll();
+        _inputBox.Focus();
+        _addButton.Text = "Save";
+        _inputBox.PlaceholderText = "Rediger opgave...";
+    }
+
+    private void SaveEdit()
+    {
+        var text = _inputBox.Text.Trim();
+        if (string.IsNullOrEmpty(text)) return;
+        var task = _service.GetAll()[_editingIndex];
+        _service.Edit(task.Id, text);
+        var savedIndex = _editingIndex;
+        CancelEdit();
+        RefreshList();
+        _taskList.SelectedIndex = savedIndex;
+    }
+
+    private void CancelEdit()
+    {
+        _editingIndex = -1;
+        _inputBox.Clear();
+        _inputBox.Focus();
+        _addButton.Text = "Add";
+        _inputBox.PlaceholderText = "Skriv en ny opgave...";
     }
 
     private void OnItemCheck(object? sender, ItemCheckEventArgs e)
     {
         if (_suppressCheckEvent) return;
-        _tasks[e.Index].IsDone = e.NewValue == CheckState.Checked;
-        // Defer save until after the CheckedListBox has updated its visual state
+        var task = _service.GetAll()[e.Index];
+        var isDone = e.NewValue == CheckState.Checked;
         BeginInvoke(() =>
         {
+            _service.SetDone(task.Id, isDone);
             _taskList.Invalidate();
-            TaskStore.Save(_tasks);
         });
     }
 
@@ -209,17 +258,17 @@ public class MainForm : Form
     {
         var index = _taskList.SelectedIndex;
         if (index < 0) return;
-        _tasks[index].IsDone = true;
+        var task = _service.GetAll()[index];
+        _service.SetDone(task.Id, true);
         RefreshList();
-        TaskStore.Save(_tasks);
     }
 
     private void DeleteSelected()
     {
         var index = _taskList.SelectedIndex;
         if (index < 0) return;
-        _tasks.RemoveAt(index);
+        var task = _service.GetAll()[index];
+        _service.Delete(task.Id);
         RefreshList();
-        TaskStore.Save(_tasks);
     }
 }

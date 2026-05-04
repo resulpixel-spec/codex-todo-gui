@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace TodoApp;
 
-public static class TaskStore
+public class JsonTaskRepository : ITaskRepository
 {
     private const string FilePath = "tasks.json";
 
@@ -13,7 +13,7 @@ public static class TaskStore
         PropertyNameCaseInsensitive = true,
     };
 
-    public static List<TodoTask> Load()
+    public List<TodoTask> Load()
     {
         if (!File.Exists(FilePath))
             return new();
@@ -29,7 +29,7 @@ public static class TaskStore
         }
     }
 
-    public static void Save(IEnumerable<TodoTask> tasks)
+    public void Save(IEnumerable<TodoTask> tasks)
     {
         var json = JsonSerializer.Serialize(tasks, Options);
         File.WriteAllText(FilePath, json);
